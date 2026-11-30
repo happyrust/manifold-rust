@@ -387,15 +387,37 @@ impl CrossSection {
     /// `CrossSection::FillRule` enumerator order). Other codes fall through to
     /// EvenOdd, the value C++ `fr()` starts from before its switch.
     pub fn from_polygon_with_fill_rule(polygon: Vec<Vec2>, fill_rule: i32) -> Self {
-        let fr = match fill_rule {
-            1 => FillRule::NonZero,
-            2 => FillRule::Positive,
-            3 => FillRule::Negative,
-            _ => FillRule::EvenOdd,
-        };
         let path: PathD = polygon.iter().map(|v| Point::new(v.x, v.y)).collect();
         let paths = PathsD::from(vec![path]);
-        Self::from_raw(from_paths(&union_subjects_d(&paths, fr, PRECISION)))
+        Self::from_raw(from_paths(&union_subjects_d(
+            &paths,
+            fill_rule_from_code(fill_rule),
+            PRECISION,
+        )))
+    }
+
+    /// Create a CrossSection from contours with a specified fill rule: C++
+    /// `CrossSection(const Polygons&, FillRule)`, which unions every contour
+    /// under that rule. Codes as in
+    /// [`CrossSection::from_polygon_with_fill_rule`]; code 2 (Positive) is
+    /// [`CrossSection::new`].
+    pub fn from_polygons_with_fill_rule(polygons: Polygons, fill_rule: i32) -> Self {
+        Self::from_raw(from_paths(&union_subjects_d(
+            &to_paths(&polygons),
+            fill_rule_from_code(fill_rule),
+            PRECISION,
+        )))
+    }
+}
+
+/// C++ `fr()`: the `CrossSection::FillRule` enumerator order, with unknown
+/// codes left at EvenOdd, the value its switch starts from.
+fn fill_rule_from_code(code: i32) -> FillRule {
+    match code {
+        1 => FillRule::NonZero,
+        2 => FillRule::Positive,
+        3 => FillRule::Negative,
+        _ => FillRule::EvenOdd,
     }
 }
 

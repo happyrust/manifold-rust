@@ -152,6 +152,83 @@ fn test_new_unions_like_cpp_polygons_ctor() {
     );
 }
 
+fn contour(c: &[(f64, f64)]) -> Vec<Vec2> {
+    c.iter().map(|&(x, y)| Vec2::new(x, y)).collect()
+}
+
+/// The Polygons-with-FillRule constructor unions all contours under the
+/// rule: two overlapping CCW squares (overlap 1) keep the overlap under
+/// NonZero and Positive, drop it under EvenOdd, and give nothing under
+/// Negative.
+#[test]
+fn test_from_polygons_with_fill_rule_overlapping_contours() {
+    let squares = vec![
+        contour(&[(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)]),
+        contour(&[(1.0, 1.0), (3.0, 1.0), (3.0, 3.0), (1.0, 3.0)]),
+    ];
+    let area = |code| CrossSection::from_polygons_with_fill_rule(squares.clone(), code).area();
+    assert_eq!(area(0), 6.0);
+    assert_eq!(area(1), 7.0);
+    assert_eq!(area(2), 7.0);
+    assert!(CrossSection::from_polygons_with_fill_rule(squares.clone(), 3).is_empty());
+}
+
+/// A self-crossing bow-tie has one CCW lobe (winding +1) and one CW lobe
+/// (winding -1), each of area 1. NonZero and EvenOdd keep both, Positive
+/// only the CCW one, Negative only the CW one; a second, disjoint contour
+/// is kept alongside under every rule that keeps CCW area.
+#[test]
+fn test_from_polygons_with_fill_rule_keeps_reversed_lobe_under_non_zero() {
+    let bow_tie = contour(&[(0.0, 0.0), (2.0, 2.0), (2.0, 0.0), (0.0, 2.0)]);
+    let island = contour(&[(5.0, 0.0), (6.0, 0.0), (6.0, 1.0), (5.0, 1.0)]);
+    let rings = vec![bow_tie, island];
+    let area = |code| CrossSection::from_polygons_with_fill_rule(rings.clone(), code).area();
+    assert_eq!(area(0), 3.0);
+    assert_eq!(area(1), 3.0);
+    assert_eq!(area(2), 2.0);
+    assert_eq!(area(3), 1.0);
+}
+
+/// A CW contour inside a CCW one is a hole under every rule but Negative,
+/// which keeps nothing (the hole's winding is 0, the rim's +1).
+#[test]
+fn test_from_polygons_with_fill_rule_hole() {
+    let rings = vec![
+        contour(&[(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)]),
+        contour(&[(1.0, 1.0), (1.0, 3.0), (3.0, 3.0), (3.0, 1.0)]),
+    ];
+    for code in 0..3 {
+        let section = CrossSection::from_polygons_with_fill_rule(rings.clone(), code);
+        assert_eq!(section.area(), 12.0, "fill rule {code}");
+        assert_eq!(section.num_contour(), 2, "fill rule {code}");
+    }
+    assert!(CrossSection::from_polygons_with_fill_rule(rings, 3).is_empty());
+}
+
+/// Code 2 is the Positive Polygons constructor, bit for bit, and a single
+/// contour agrees with the SimplePolygon constructor under every rule.
+#[test]
+fn test_from_polygons_with_fill_rule_matches_existing_constructors() {
+    let rings = vec![
+        contour(&[(0.0, 0.0), (2.0, 2.0), (2.0, 0.0), (0.0, 2.0)]),
+        contour(&[(0.3, 0.1), (1.700_000_01, 0.1), (1.0, 0.9)]),
+    ];
+    assert_eq!(
+        bits(&CrossSection::from_polygons_with_fill_rule(rings.clone(), 2).to_polygons()),
+        bits(&CrossSection::new(rings.clone()).to_polygons())
+    );
+    for code in [0, 1, 2, 3, 7] {
+        assert_eq!(
+            bits(
+                &CrossSection::from_polygons_with_fill_rule(vec![rings[0].clone()], code)
+                    .to_polygons()
+            ),
+            bits(&CrossSection::from_polygon_with_fill_rule(rings[0].clone(), code).to_polygons()),
+            "fill rule {code}"
+        );
+    }
+}
+
 /// C++ `CrossSection(const Rect&)` wraps the four corners with no union and
 /// no emptiness check, so a default (inverted, infinite) Rect gives one
 /// contour of infinities.
