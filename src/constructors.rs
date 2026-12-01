@@ -291,9 +291,13 @@ pub fn revolve(
         }
     }
 
-    // Cap front and back for partial revolution
+    // Cap front and back for partial revolution.
+    // C++ calls Triangulate(polygons, pImpl_->epsilon_) here (constructors.cpp), leaving
+    // allowConvex at its default of true (polygon.h): a convex cross-section gets the
+    // alternating triangulation of TriangulateConvex, not ear clipping. The epsilon is
+    // still the freshly constructed Impl's -1.
     if !is_full_revolution {
-        let front_tris = triangulate(&polygons, -1.0, false);
+        let front_tris = triangulate(&polygons, -1.0, true);
         for t in &front_tris {
             tri_verts.push(IVec3::new(
                 start_poses[t.x as usize],
@@ -521,6 +525,46 @@ mod tests {
         ];
         let m = revolve(&vec![poly], 8, 180.0);
         assert!(m.is_2_manifold(), "partial revolve is not 2-manifold");
+    }
+
+    /// A partial revolve caps both ends with the cross-section. C++ triangulates it with
+    /// `Triangulate(polygons, epsilon)`, whose `allowConvex` defaults to true, so a convex
+    /// cross-section takes `TriangulateConvex`'s alternating triangulation: no vertex is on
+    /// more than three cap triangles. Ear clipping the same polygon fans it out from one
+    /// vertex instead, and code downstream that sums over the cap's triangles then rounds
+    /// differently from a C++-built mesh.
+    #[test]
+    fn partial_revolve_caps_a_convex_cross_section_without_a_fan() {
+        let sides = 12;
+        let ring: SimplePolygon = (0..sides)
+            .map(|i| {
+                let angle = 2.0 * std::f64::consts::PI * i as f64 / sides as f64;
+                Vec2::new(3.0 + angle.cos(), angle.sin())
+            })
+            .collect();
+        let m = revolve(&vec![ring], 8, 90.0);
+        assert!(m.is_2_manifold(), "partial revolve is not 2-manifold");
+
+        // The start cap is the only part of the solid lying in the plane y = 0.
+        let mut cap_triangles_at = vec![0usize; m.vert_pos.len()];
+        let mut cap_triangles = 0usize;
+        for tri in 0..m.num_tri() {
+            let corners: Vec<usize> = (0..3)
+                .map(|k| m.halfedge[3 * tri + k].start_vert as usize)
+                .collect();
+            if corners.iter().all(|&v| m.vert_pos[v].y == 0.0) {
+                cap_triangles += 1;
+                for &v in &corners {
+                    cap_triangles_at[v] += 1;
+                }
+            }
+        }
+        assert_eq!(cap_triangles, sides - 2);
+        let busiest = cap_triangles_at.iter().copied().max().unwrap();
+        assert!(
+            busiest <= 3,
+            "a cap vertex is on {busiest} cap triangles: that is a fan"
+        );
     }
 
     #[test]
