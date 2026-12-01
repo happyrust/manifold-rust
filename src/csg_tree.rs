@@ -222,7 +222,13 @@ impl CsgNode {
         progress: Option<&ProgressReporter>,
     ) -> ManifoldImpl {
         let leaf = self.to_leaf_node(Mat3x4::identity(), token, progress);
-        leaf.get_impl()
+        // The root leaf is normally the only holder of its mesh: hand the mesh over instead of
+        // copying it. A pending transform still needs a mesh of its own.
+        if leaf.transform == Mat3x4::identity() {
+            Arc::try_unwrap(leaf.p_impl).unwrap_or_else(|shared| (*shared).clone())
+        } else {
+            leaf.get_impl()
+        }
     }
 
     /// Internal: convert this node to a CsgLeafNode, applying the given parent transform.
@@ -415,15 +421,31 @@ fn simple_boolean(
     if is_cancelled(token) {
         return CsgLeafNode::cancelled();
     }
-    let impl_a = a.get_impl();
-    let impl_b = b.get_impl();
+    // Borrow the shared mesh when no transform is pending, as C++ `GetImpl` hands out the
+    // shared pointer (csg_tree.cpp `SimpleBoolean(*a->GetImpl(), *b->GetImpl(), ...)`); only a
+    // pending transform needs a mesh of its own. `get_impl` would clone the whole mesh, face
+    // BVH included.
+    let owned_a;
+    let impl_a: &ManifoldImpl = if a.transform == Mat3x4::identity() {
+        &a.p_impl
+    } else {
+        owned_a = a.p_impl.transform(&a.transform);
+        &owned_a
+    };
+    let owned_b;
+    let impl_b: &ManifoldImpl = if b.transform == Mat3x4::identity() {
+        &b.p_impl
+    } else {
+        owned_b = b.p_impl.transform(&b.transform);
+        &owned_b
+    };
     // Engine selection: CSG evaluation honors the process-global default
     // (types::BooleanConfig). With the default (Exact) this call resolves to
     // boolean3::boolean_with_token — behavior byte-identical to before the
     // robust engine existed. `progress == None` is exactly `boolean_dispatch`.
     let result = boolean3::boolean_dispatch_with_progress(
-        &impl_a,
-        &impl_b,
+        impl_a,
+        impl_b,
         op,
         engine.unwrap_or_else(crate::types::BooleanConfig::default_engine),
         token,
