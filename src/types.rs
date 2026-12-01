@@ -286,60 +286,47 @@ impl BooleanConfig {
 // Quality (static global for circle quantization)
 // ---------------------------------------------------------------------------
 
-use std::sync::Mutex;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
-struct QualityState {
-    min_circular_angle: f64,
-    min_circular_edge_length: f64,
-    circular_segments: i32,
-}
-
-static QUALITY_STATE: OnceLock<Mutex<QualityState>> = OnceLock::new();
-
-fn quality_state() -> &'static Mutex<QualityState> {
-    QUALITY_STATE.get_or_init(|| {
-        Mutex::new(QualityState {
-            min_circular_angle: DEFAULT_ANGLE,
-            min_circular_edge_length: DEFAULT_LENGTH,
-            circular_segments: DEFAULT_SEGMENTS,
-        })
-    })
-}
+static QUALITY_MIN_ANGLE_BITS: AtomicU64 = AtomicU64::new(DEFAULT_ANGLE.to_bits());
+static QUALITY_MIN_LENGTH_BITS: AtomicU64 = AtomicU64::new(DEFAULT_LENGTH.to_bits());
+static QUALITY_CIRCULAR_SEGMENTS: AtomicI32 = AtomicI32::new(DEFAULT_SEGMENTS);
 
 pub struct Quality;
 
 impl Quality {
     pub fn set_min_circular_angle(angle: f64) {
-        quality_state().lock().unwrap().min_circular_angle = angle;
+        QUALITY_MIN_ANGLE_BITS.store(angle.to_bits(), Ordering::Relaxed);
     }
 
     pub fn set_min_circular_edge_length(length: f64) {
-        quality_state().lock().unwrap().min_circular_edge_length = length;
+        QUALITY_MIN_LENGTH_BITS.store(length.to_bits(), Ordering::Relaxed);
     }
 
     pub fn set_circular_segments(n: i32) {
-        quality_state().lock().unwrap().circular_segments = n;
+        QUALITY_CIRCULAR_SEGMENTS.store(n, Ordering::Relaxed);
     }
 
     pub fn get_circular_segments(radius: f64) -> i32 {
-        let q = quality_state().lock().unwrap();
-        if q.circular_segments > 0 {
-            return q.circular_segments;
+        let circular_segments = QUALITY_CIRCULAR_SEGMENTS.load(Ordering::Relaxed);
+        if circular_segments > 0 {
+            return circular_segments;
         }
+        let min_circular_angle = f64::from_bits(QUALITY_MIN_ANGLE_BITS.load(Ordering::Relaxed));
+        let min_circular_edge_length =
+            f64::from_bits(QUALITY_MIN_LENGTH_BITS.load(Ordering::Relaxed));
         // Match C++ exactly: int truncation (not ceil), fmin (not fmax), round down to multiple of 4
-        let n_seg_a = (360.0 / q.min_circular_angle) as i32;
-        let n_seg_l = (2.0 * radius.abs() * K_PI / q.min_circular_edge_length) as i32;
+        let n_seg_a = (360.0 / min_circular_angle) as i32;
+        let n_seg_l = (2.0 * radius.abs() * K_PI / min_circular_edge_length) as i32;
         let mut n_seg = n_seg_a.min(n_seg_l) + 3;
         n_seg -= n_seg % 4;
         n_seg.max(4)
     }
 
     pub fn reset_to_defaults() {
-        let mut q = quality_state().lock().unwrap();
-        q.min_circular_angle = DEFAULT_ANGLE;
-        q.min_circular_edge_length = DEFAULT_LENGTH;
-        q.circular_segments = DEFAULT_SEGMENTS;
+        Self::set_min_circular_angle(DEFAULT_ANGLE);
+        Self::set_min_circular_edge_length(DEFAULT_LENGTH);
+        Self::set_circular_segments(DEFAULT_SEGMENTS);
     }
 }
 
